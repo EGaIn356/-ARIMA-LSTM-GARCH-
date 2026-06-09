@@ -1,0 +1,460 @@
+代码1：
+library(ggplot2)
+library(dplyr)
+stock_data<- read.csv("apple_stock.csv")
+stock_data$Close <- as.numeric(stock_data$Close) 
+stock_data$Date <- as.Date(stock_data$Date, format = "%Y/%m/%d")
+stock_data <- stock_data %>%
+arrange(Date) %>%
+filter(!is.na(Close))
+# 每90个交易日标注一个点
+label_interval <- 90
+label_indices <- seq(1, nrow(stock_data), by = label_interval)
+# 确保包含最后一个点
+if (tail(label_indices, 1) != nrow(stock_data)) {
+label_indices <- c(label_indices, nrow(stock_data))
+}
+sparse_labels <- stock_data[label_indices, ] %>%
+mutate(label_text = as.character(round(Close, 1))) # 转换为字符避免类型问题
+ggplot(stock_data, aes(x = Date, y = Close)) +
+geom_line(color = "steelblue", size = 0.6) +
+geom_point(data = sparse_labels, aes(x = Date, y = Close),
+color = "red", size = 1) +
+geom_text(data = sparse_labels, aes(x = Date, y = Close, label = label_text),
+vjust = -0.8, size = 2.5, check_overlap = TRUE) +
+labs(
+title = "苹果公司股票收盘价走势图",
+subtitle = paste0("每", label_interval, "个交易日标注一次"),
+x = "日期",
+y = "收盘价 (美元)"
+) +
+theme_minimal() +
+theme(
+plot.title = element_text(hjust = 0.5, face = "bold"),
+axis.text.x = element_text(angle = 45, hjust = 1)
+) +
+scale_x_date(date_breaks = "3 months", date_labels = "%Y-%m")
+
+
+
+代码2（一阶差分）
+# 加载包
+library(forecast)
+library(ggplot2)
+
+# 读取和预处理
+stock_data <- read.csv("apple_stock.csv")
+stock_data$Close <- as.numeric(stock_data$Close)
+stock_data$Date <- as.Date(stock_data$Date, format = "%Y/%m/%d")
+stock_data <- stock_data[!is.na(stock_data$Close), ]
+
+# 计算一阶差分
+close_diff <- diff(stock_data$Close)
+
+# 绘制差分序列
+plot(stock_data$Date[-1], close_diff, type = "l", 
+     col = "steelblue", lwd = 1.5,
+     xlab = "日期", ylab = "一阶差分",
+     main = "苹果公司收盘价一阶差分图")
+abline(h = 0, col = "red", lty = 2)
+
+# 绘制自相关图
+Acf(close_diff, main = "一阶差分的自相关图", lag.max = 40)
+
+# 绘制偏自相关图
+Pacf(close_diff, main = "一阶差分的偏自相关图", lag.max = 40)
+
+
+
+代码3（纯随机检验）
+# 加载数据并预处理
+stock_data$Close <- as.numeric(stock_data$Close)
+stock_data <- stock_data[!is.na(stock_data$Close), ]
+
+# 计算一阶差分
+close_diff <- diff(stock_data$Close)
+
+# 将差分序列转换为时间序列对象
+close_diff_ts <- ts(close_diff)
+
+# 绘制差分序列图
+plot(close_diff_ts, main = "苹果公司收盘价一阶差分序列", 
+     ylab = "一阶差分", xlab = "时间", col = "steelblue")
+abline(h = 0, col = "red", lty = 2)
+
+# 计算延迟6期的LB统计量
+Box.test(close_diff_ts, lag = 6, type = "Ljung-Box")
+
+# 计算延迟12期的LB统计量
+Box.test(close_diff_ts, lag = 12, type = "Ljung-Box")
+
+
+代码4（对数差分）
+# 加载包
+library(forecast)
+library(tseries)
+
+# 读取数据
+stock_data$Close <- as.numeric(stock_data$Close)
+stock_data <- stock_data[!is.na(stock_data$Close), ]
+
+# 取对数后差分
+log_return <- diff(log(stock_data$Close))
+log_return_ts <- ts(log_return)
+
+# 绘制时序图
+plot(log_return_ts, main = "对数收益率时序图", 
+     ylab = "对数收益率", xlab = "时间", col = "steelblue")
+abline(h = 0, col = "red", lty = 2)
+
+# 绘制自相关图和偏自相关图
+par(mfrow = c(1, 2))
+Acf(log_return_ts, main = "自相关图 (ACF)", lag.max = 40)
+Pacf(log_return_ts, main = "偏自相关图 (PACF)", lag.max = 40)
+par(mfrow = c(1, 1))
+
+# LB检验
+Box.test(log_return_ts, lag = 6, type = "Ljung-Box")
+Box.test(log_return_ts, lag = 12, type = "Ljung-Box")
+
+# 平稳性检验
+adf.test(log_return_ts)
+
+
+
+代码5（对数差分平方）
+# 加载包
+library(forecast)
+library(tseries)
+
+# 读取数据
+stock_data <- read.csv("apple_stock.csv")
+stock_data$Close <- as.numeric(stock_data$Close)
+stock_data <- stock_data[!is.na(stock_data$Close), ]
+
+# 取对数后差分再平方（波动率）
+log_return_squared <- (diff(log(stock_data$Close)))^2
+log_return_squared_ts <- ts(log_return_squared)
+
+# 绘制时序图
+plot(log_return_squared_ts, main = "对数差分平方（波动率）时序图", 
+     ylab = "波动率", xlab = "时间", col = "steelblue")
+
+# 绘制自相关图和偏自相关图
+par(mfrow = c(1, 2))
+Acf(log_return_squared_ts, main = "自相关图 (ACF)", lag.max = 40)
+Pacf(log_return_squared_ts, main = "偏自相关图 (PACF)", lag.max = 40)
+par(mfrow = c(1, 1))
+
+# LB检验
+Box.test(log_return_squared_ts, lag = 6, type = "Ljung-Box")
+Box.test(log_return_squared_ts, lag = 12, type = "Ljung-Box")
+
+
+
+
+代码6（一阶差分和对数差分的ADF检验）
+# 加载包
+library(aTSA)
+library(tseries)
+
+# 读取数据
+stock_data$Close <- as.numeric(stock_data$Close)
+stock_data <- stock_data[!is.na(stock_data$Close), ]
+
+# 计算一阶差分
+first_diff <- diff(stock_data$Close)
+first_diff_ts <- ts(first_diff)
+
+# 计算对数差分（对数收益率）
+log_return <- diff(log(stock_data$Close))
+log_return_ts <- ts(log_return)
+
+# 使用aTSA包进行ADF检验（包含更多信息）
+cat("===== 一阶差分的ADF检验 =====\n")
+adf.test(first_diff_ts)
+
+cat("\n===== 对数差分的ADF检验 =====\n")
+adf.test(log_return_ts)
+
+# 如果只需要p值，可以使用tseries包的adf.test
+cat("\n===== 一阶差分（简化版） =====\n")
+print(adf.test(first_diff_ts))
+
+cat("\n===== 对数差分（简化版） =====\n")
+print(adf.test(log_return_ts))
+
+
+
+代码7（一阶差分模型选择）
+library(forecast)
+
+# 读取数据
+stock_data$Close <- as.numeric(stock_data$Close)
+stock_data <- stock_data[!is.na(stock_data$Close), ]
+
+# 计算一阶差分
+first_diff <- diff(stock_data$Close)
+first_diff_ts <- ts(first_diff)
+
+# 绘制ACF和PACF
+par(mfrow = c(1, 2))
+Acf(first_diff_ts, lag.max = 20, main = "ACF")
+Pacf(first_diff_ts, lag.max = 20, main = "PACF")
+par(mfrow = c(1, 1))
+
+# 自动识别最佳模型
+auto.arima(stock_data$Close, d = 1, seasonal = FALSE)
+
+library(forecast)
+
+# 读取数据
+stock_data$Close <- as.numeric(stock_data$Close)
+stock_data <- stock_data[!is.na(stock_data$Close), ]
+
+# 计算一阶差分
+first_diff <- diff(stock_data$Close)
+first_diff_ts <- ts(first_diff)
+
+# 绘制ACF和PACF
+par(mfrow = c(1, 2))
+Acf(first_diff_ts, lag.max = 20, main = "ACF")
+Pacf(first_diff_ts, lag.max = 20, main = "PACF")
+par(mfrow = c(1, 1))
+
+# 自动识别最佳模型
+auto.arima(stock_data$Close, d = 1, seasonal = FALSE)
+
+
+代码8（收盘价的DW检验）
+library(lmtest)
+# 读取数据
+stock_data$Close <- as.numeric(stock_data$Close)
+stock_data <- stock_data[!is.na(stock_data$Close), ]
+# DW检验
+dwtest(Close ~ 1, data = stock_data) # 仅对常数回归
+
+
+
+代码9（基于AIC和BIC的模型识别）
+library(forecast)
+
+stock_data <- read.csv("apple_stock.csv")
+stock_data$Close <- as.numeric(stock_data$Close)
+stock_data <- stock_data[!is.na(stock_data$Close), ]
+
+first_diff <- diff(stock_data$Close)
+log_return <- diff(log(stock_data$Close))
+
+models <- list(
+  ARMA11_1st = arima(first_diff, c(1,0,1)),
+  ARMA12_1st = arima(first_diff, c(1,0,2)),
+  ARMA21_1st = arima(first_diff, c(2,0,1)),
+  ARMA22_1st = arima(first_diff, c(2,0,2)),
+  ARMA11_log = arima(log_return, c(1,0,1)),
+  ARMA12_log = arima(log_return, c(1,0,2)),
+  ARMA21_log = arima(log_return, c(2,0,1)),
+  ARMA22_log = arima(log_return, c(2,0,2))
+)
+
+results <- data.frame(
+  Model = names(models),
+  AIC = sapply(models, AIC),
+  BIC = sapply(models, function(x) BIC(x))
+)
+
+print(results)
+
+
+
+
+
+
+代码9 预测与残差
+# 加载包
+library(forecast)
+library(ggplot2)
+library(readxl)
+
+# 1. 读取数据
+stock_data <- read.csv("apple_stock.csv")
+stock_data$Close <- as.numeric(stock_data$Close)
+stock_data$Date <- as.Date(stock_data$Date, format = "%Y/%m/%d")
+stock_data <- stock_data[!is.na(stock_data$Close), ]
+stock_data <- stock_data[order(stock_data$Date), ]
+
+test_data <- read_excel("D:/R的工作路径/测试集.xlsx")
+test_data$Close <- as.numeric(test_data$Close)
+test_data$Date <- as.Date(test_data$Date)
+
+# 2. 计算一阶差分
+train_diff <- diff(stock_data$Close)
+train_diff_ts <- ts(train_diff)
+
+# 3. 拟合ARMA(1,1)模型
+arma11_model <- arima(train_diff_ts, order = c(1, 0, 1))
+summary(arma11_model)
+
+# 4. 使用predict预测（不是forecast）
+pred_result <- predict(arma11_model, n.ahead = 45)
+predicted_diff <- pred_result$pred
+
+# 5. 转换为收盘价
+last_actual_close <- tail(stock_data$Close, 1)
+predicted_close <- last_actual_close + cumsum(predicted_diff)
+
+# 6. 准备对比数据
+comparison_df <- data.frame(
+  Date = test_data$Date[1:min(45, nrow(test_data))],
+  Actual = test_data$Close[1:min(45, nrow(test_data))],
+  Predicted = predicted_close[1:min(45, nrow(test_data))]
+)
+
+# 7. 预测对比图
+p1 <- ggplot(comparison_df, aes(x = Date)) +
+  geom_line(aes(y = Actual, color = "实际值"), size = 1) +
+  geom_line(aes(y = Predicted, color = "预测值"), size = 1, linetype = "dashed") +
+  scale_color_manual(values = c("实际值" = "darkgreen", "预测值" = "red")) +
+  labs(title = "ARMA(1,1)模型预测 vs 实际值",
+       x = "日期", y = "收盘价 (美元)") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# 8. 残差图
+residuals <- residuals(arma11_model)
+resid_df <- data.frame(Index = 1:length(residuals), Residuals = as.numeric(residuals))
+
+p2 <- ggplot(resid_df, aes(x = Index, y = Residuals)) +
+  geom_line(color = "steelblue") +
+  geom_hline(yintercept = 0, color = "red", linetype = "dashed") +
+  labs(title = "残差图", x = "观测序号", y = "残差") +
+  theme_minimal()
+
+# 显示图形
+print(p1)
+print(p2)
+
+
+代码10 残差的ACF与PACF图
+library(forecast)
+
+# 读取数据
+stock_data$Close <- as.numeric(stock_data$Close)
+
+# 拟合模型
+model <- arima(diff(stock_data$Close), order = c(1, 0, 1))
+
+# 提取残差
+residuals <- residuals(model)
+
+# 绘制ACF和PACF
+par(mfrow = c(1, 2))
+Acf(residuals, main = "残差ACF", lag.max = 30)
+Pacf(residuals, main = "残差PACF", lag.max = 30)
+par(mfrow = c(1, 1))
+
+# 白噪声检验
+Box.test(residuals, lag = 6, type = "Ljung-Box")
+Box.test(residuals, lag = 12, type = "Ljung-Box")
+
+
+
+
+代码11 残差的LB统计量P值变化图
+library(forecast)
+library(ggplot2)
+
+# 读取并拟合模型
+stock_data$Close <- as.numeric(stock_data$Close)
+model <- arima(diff(stock_data$Close), order = c(1, 0, 1))
+residuals <- residuals(model)
+
+# 计算各滞后阶数的p值
+max_lag <- 30
+p_values <- sapply(1:max_lag, function(lag) {
+  Box.test(residuals, lag = lag, type = "Ljung-Box")$p.value
+})
+
+# 绘图
+df <- data.frame(Lag = 1:max_lag, P_value = p_values)
+
+ggplot(df, aes(x = Lag, y = P_value)) +
+  geom_line(color = "steelblue", size = 1) +
+  geom_point(color = "darkblue", size = 1.5) +
+  geom_hline(yintercept = 0.05, color = "red", linetype = "dashed", size = 1) +
+  labs(title = "LB检验P值变化图", x = "滞后阶数", y = "P值") +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold"))
+
+# 输出结果
+print(df)
+
+
+
+
+
+代码12 参数的显著性检验
+# 加载包
+library(forecast)
+library(readxl)
+
+# 读取数据
+stock_data$Close <- as.numeric(stock_data$Close)
+stock_data <- stock_data[!is.na(stock_data$Close), ]
+
+# 拟合模型
+model <- Arima(stock_data$Close, order = c(1, 1, 1))
+
+# 参数显著性
+cat("===== 参数显著性检验 =====\n")
+coeftest(model)
+
+# 或者手动计算
+cat("\n手动计算p值：\n")
+coef_est <- coef(model)
+se <- sqrt(diag(vcov(model)))
+z_stat <- coef_est / se
+p_value <- 2 * (1 - pnorm(abs(z_stat)))
+result <- data.frame(
+  Estimate = coef_est,
+  Std_Error = se,
+  z_value = z_stat,
+  p_value = p_value,
+  Signif = ifelse(p_value < 0.05, "***", "")
+)
+print(round(result, 6))
+
+
+
+
+
+代码13 对模型进行LM检验
+# 加载包
+library(forecast)
+library(FinTS)
+library(readxl)
+
+stock_data$Close <- as.numeric(stock_data$Close)
+
+# 计算收益率
+returns <- diff(stock_data$Close)
+
+# 拟合ARMA(1,1)
+model <- arima(returns, order = c(1, 0, 1))
+
+# 提取残差
+residuals <- residuals(model)
+residuals_centered <- residuals - mean(residuals)
+
+# ARCH LM检验
+cat("===== ARCH效应检验 =====\n")
+arch_test_6 <- ArchTest(residuals_centered, lags = 6)
+arch_test_12 <- ArchTest(residuals_centered, lags = 12)
+
+print(arch_test_6)
+print(arch_test_12)
+
+# 残差平方序列图
+residuals_sq <- residuals_centered^2
+plot(residuals_sq, type = "l", main = "残差平方序列", 
+     ylab = "残差平方", xlab = "时间")

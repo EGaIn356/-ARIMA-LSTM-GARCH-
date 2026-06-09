@@ -1,0 +1,809 @@
+import pandas as pd
+import numpy as np
+import warnings
+warnings.filterwarnings("ignore")
+
+import random
+
+from sklearn.preprocessing import MinMaxScaler
+from sklearn.metrics import mean_squared_error, mean_absolute_error
+
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import LSTM, Dense, Dropout
+from tensorflow.keras.optimizers import Adam
+
+import keras_tuner as kt
+
+from arch import arch_model
+
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+
+
+# ==========================================================
+# 1. 文件路径
+# ==========================================================
+
+train_path = r"D:\Data\apple_5yr_one.csv"
+test_path  = r"D:\Data\test.csv"
+
+
+
+# ==========================================================
+# 2. 自动读取CSV
+# ==========================================================
+
+
+def read_csv_auto(path):
+
+    for enc in [
+        "utf-8",
+        "utf-8-sig",
+        "gbk",
+        "gb18030"
+    ]:
+
+        try:
+
+            df=pd.read_csv(
+                path,
+                encoding=enc
+            )
+
+            print(
+                "读取成功:",
+                enc
+            )
+
+            return df
+
+        except:
+
+            continue
+
+
+    raise Exception("编码错误")
+
+
+
+# ==========================================================
+# 3. 读取训练集
+# ==========================================================
+
+
+train_df = read_csv_auto(train_path)
+
+
+train_df["Date"] = pd.to_datetime(
+    train_df["Date"]
+)
+
+
+train_df=train_df.sort_values(
+    "Date"
+)
+
+
+
+features=[
+    "Open",
+    "High",
+    "Low",
+    "Close",
+    "Volume"
+]
+
+
+train_df=train_df[
+    features+
+    ["Date"]
+]
+
+
+
+# ==========================================================
+# 4. 测试集中文格式处理
+# ==========================================================
+
+
+test_df=read_csv_auto(test_path)
+
+
+test_df.rename(
+    columns={
+        "日期":"Date",
+        "开盘":"Open",
+        "高":"High",
+        "低":"Low",
+        "收盘":"Close",
+        "交易量":"Volume"
+    },
+    inplace=True
+)
+
+
+
+test_df["Date"]=pd.to_datetime(
+    test_df["Date"]
+)
+
+
+
+# 交易量转换
+
+def volume_convert(x):
+
+    if isinstance(x,str):
+
+        x=x.replace(",","")
+
+        if "M" in x:
+            return float(
+                x.replace("M","")
+            )*1000000
+
+        if "K" in x:
+            return float(
+                x.replace("K","")
+            )*1000
+
+    return float(x)
+
+
+
+test_df["Volume"]=test_df["Volume"].apply(
+    volume_convert
+)
+
+
+
+# 反序
+
+test_df=test_df.sort_values(
+    "Date"
+)
+
+
+test_df=test_df[
+    features+
+    ["Date"]
+]
+
+
+
+
+# ==========================================================
+# 5. GARCH建模
+# ==========================================================
+
+
+returns=np.log(
+    train_df["Close"]/
+    train_df["Close"].shift(1)
+).dropna()
+
+
+
+garch=arch_model(
+    returns,
+    vol="Garch",
+    p=1,
+    q=1
+)
+
+
+
+garch_fit=garch.fit(
+    disp="off"
+)
+
+
+
+vol=garch_fit.conditional_volatility.values
+
+
+
+# 对齐
+
+vol=np.insert(
+    vol,
+    0,
+    vol[0]
+)
+
+
+
+print(
+    "GARCH完成"
+)
+
+
+
+
+# ==========================================================
+# 6. 数据归一化
+# ==========================================================
+
+
+price_scaler=MinMaxScaler()
+
+
+price_scaled=price_scaler.fit_transform(
+    train_df[features]
+)
+
+
+
+vol_scaler=MinMaxScaler()
+
+
+vol_scaled=vol_scaler.fit_transform(
+    vol.reshape(-1,1)
+)
+
+
+
+data=np.hstack(
+    [
+        price_scaled,
+        vol_scaled
+    ]
+)
+
+
+
+
+# ==========================================================
+# 7. LSTM数据
+# ==========================================================
+
+
+SEQ_LEN=60
+
+
+def create_dataset(data):
+
+    X=[]
+    y=[]
+
+    for i in range(
+        SEQ_LEN,
+        len(data)
+    ):
+
+        X.append(
+            data[
+                i-SEQ_LEN:i
+            ]
+        )
+
+
+        y.append(
+            data[i,3]
+        )
+
+
+    return np.array(X),np.array(y)
+
+
+
+
+X,y=create_dataset(data)
+
+
+
+split=int(
+    len(X)*0.8
+)
+
+
+
+X_train=X[:split]
+X_val=X[split:]
+
+y_train=y[:split]
+y_val=y[split:]
+
+
+
+print(
+    "训练:",
+    X_train.shape
+)
+
+
+
+
+# ==========================================================
+# 8. Bayesian Optimization LSTM
+# ==========================================================
+
+
+def build_model(hp):
+
+
+    model=Sequential()
+
+
+    units=hp.Int(
+        "units",
+        32,
+        128,
+        step=32
+    )
+
+
+    dropout=hp.Float(
+        "dropout",
+        0.1,
+        0.5,
+        step=0.1
+    )
+
+
+    lr=hp.Float(
+        "learning_rate",
+        1e-5,
+        1e-3,
+        sampling="log"
+    )
+
+
+
+    model.add(
+        LSTM(
+            units,
+            return_sequences=True,
+            input_shape=(SEQ_LEN,6)
+        )
+    )
+
+
+    model.add(
+        Dropout(dropout)
+    )
+
+
+    model.add(
+        LSTM(units)
+    )
+
+
+    model.add(
+        Dropout(dropout)
+    )
+
+
+    model.add(
+        Dense(1)
+    )
+
+
+
+    model.compile(
+        optimizer=Adam(lr),
+        loss="mse"
+    )
+
+
+    return model
+
+
+
+
+tuner=kt.BayesianOptimization(
+
+    build_model,
+
+    objective="val_loss",
+
+    max_trials=15,
+
+    directory="bayesian_lstm",
+
+    project_name="AAPL_GARCH"
+
+)
+
+
+
+tuner.search(
+
+    X_train,
+    y_train,
+
+    epochs=30,
+
+    batch_size=32,
+
+    validation_data=(
+        X_val,
+        y_val
+    )
+
+)
+
+
+
+best_model=tuner.get_best_models(
+    1
+)[0]
+
+
+
+best_hp=tuner.get_best_hyperparameters(
+    1
+)[0]
+
+
+
+print(
+    "\n最佳参数:"
+)
+
+print(
+    best_hp.values
+)
+
+
+
+# 最终训练
+
+history=best_model.fit(
+
+    X_train,
+    y_train,
+
+    epochs=50,
+
+    batch_size=32,
+
+    validation_data=(
+        X_val,
+        y_val
+    )
+
+)
+
+
+
+# ==========================================================
+# 9. 测试集预测
+# ==========================================================
+
+
+forecast=garch_fit.forecast(
+    horizon=len(test_df)
+)
+
+
+
+future_vol=np.sqrt(
+    forecast.variance.values[-1]
+)
+
+
+
+future_vol_scaled=vol_scaler.transform(
+    future_vol.reshape(-1,1)
+)
+
+
+
+test_price_scaled=price_scaler.transform(
+    test_df[features]
+)
+
+
+
+test_data=np.hstack(
+    [
+        test_price_scaled,
+        future_vol_scaled
+    ]
+)
+
+
+
+X_test,_=create_dataset(
+    test_data
+)
+
+
+
+pred=best_model.predict(
+    X_test
+)
+
+
+
+dummy=np.zeros(
+    (len(pred),5)
+)
+
+
+dummy[:,3]=pred[:,0]
+
+
+pred_close=price_scaler.inverse_transform(
+    dummy
+)[:,3]
+
+
+
+
+# 保存
+
+result=pd.DataFrame({
+
+    "Date":
+    test_df["Date"].iloc[SEQ_LEN:].values,
+
+    "Predicted_Close":
+    pred_close
+
+})
+
+
+save_path=r"D:\Data\AAPL_history_pred.csv"
+
+
+result.to_csv(
+    save_path,
+    index=False,
+    encoding="utf-8-sig"
+)
+
+
+print(
+    "预测保存:",
+    save_path
+)
+
+
+
+
+
+# ==========================================================
+# 10. 模型效果图
+# ==========================================================
+
+
+
+val_pred=best_model.predict(
+    X_val
+)
+
+
+
+true_tmp=np.zeros(
+    (len(y_val),5)
+)
+
+pred_tmp=np.zeros(
+    (len(val_pred),5)
+)
+
+
+true_tmp[:,3]=y_val
+pred_tmp[:,3]=val_pred[:,0]
+
+
+
+true_close=price_scaler.inverse_transform(
+    true_tmp
+)[:,3]
+
+
+pred_close_val=price_scaler.inverse_transform(
+    pred_tmp
+)[:,3]
+
+
+
+# ----------------------------------------------------------
+# 图1 预测 vs真实
+# ----------------------------------------------------------
+
+plt.figure(figsize=(14,5))
+
+plt.plot(
+    true_close,
+    label="True Close"
+)
+
+
+plt.plot(
+    pred_close_val,
+    label="LSTM Prediction"
+)
+
+
+plt.title(
+    "LSTM Prediction vs Real Close"
+)
+
+
+plt.legend()
+plt.grid()
+plt.show()
+
+
+
+# ----------------------------------------------------------
+# 图2 散点
+# ----------------------------------------------------------
+
+
+plt.figure(figsize=(6,6))
+
+plt.scatter(
+    true_close,
+    pred_close_val,
+    alpha=0.6
+)
+
+
+plt.plot(
+    [
+        true_close.min(),
+        true_close.max()
+    ],
+    [
+        true_close.min(),
+        true_close.max()
+    ]
+)
+
+
+plt.xlabel(
+    "Real"
+)
+
+plt.ylabel(
+    "Prediction"
+)
+
+
+plt.title(
+    "Prediction vs Real"
+)
+
+plt.grid()
+
+plt.show()
+
+
+
+
+# ----------------------------------------------------------
+# 图3 Loss
+# ----------------------------------------------------------
+
+
+plt.figure(figsize=(8,4))
+
+
+plt.plot(
+    history.history["loss"],
+    label="Train"
+)
+
+
+plt.plot(
+    history.history["val_loss"],
+    label="Validation"
+)
+
+
+
+plt.title(
+    "Loss Curve"
+)
+
+
+plt.legend()
+
+plt.grid()
+
+plt.show()
+
+
+
+
+# ----------------------------------------------------------
+# 图4 残差
+# ----------------------------------------------------------
+
+
+residual=true_close-pred_close_val
+
+
+
+plt.figure(figsize=(8,4))
+
+
+sns.histplot(
+    residual,
+    bins=40,
+    kde=True
+)
+
+
+
+plt.title(
+    "Residual Distribution"
+)
+
+
+plt.grid()
+
+plt.show()
+
+
+
+
+# ----------------------------------------------------------
+# 图5 LSTM-GARCH
+# ----------------------------------------------------------
+
+
+fig,ax1=plt.subplots(
+    figsize=(14,5)
+)
+
+
+
+ax1.plot(
+    true_close,
+    label="Close"
+)
+
+
+
+ax2=ax1.twinx()
+
+
+ax2.plot(
+    vol[-len(true_close):],
+    label="GARCH Volatility"
+)
+
+
+
+plt.title(
+    "LSTM-GARCH Hybrid Model"
+)
+
+
+
+plt.grid()
+
+plt.show()
+
+
+
+# ----------------------------------------------------------
+# 指标
+# ----------------------------------------------------------
+
+
+rmse=np.sqrt(
+    mean_squared_error(
+        true_close,
+        pred_close_val
+    )
+)
+
+
+mae=mean_absolute_error(
+    true_close,
+    pred_close_val
+)
+
+
+
+print("\n模型评价")
+print("RMSE:",rmse)
+print("MAE :",mae)

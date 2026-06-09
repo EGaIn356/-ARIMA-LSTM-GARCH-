@@ -1,0 +1,280 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import matplotlib.gridspec as gridspec
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import mean_squared_error, r2_score
+import tensorflow as tf
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import LSTM, Dense, Dropout
+from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau
+from bayes_opt import BayesianOptimization
+import warnings
+warnings.filterwarnings("ignore")
+
+# ════════════════════════════════════════════════════
+# 1. 数据加载 & Z-Score 标准化
+# ════════════════════════════════════════════════════
+df = pd.read_csv(r"D:\Data\apple_5yr_one.csv", parse_dates=["Date"])
+df = df.sort_values("Date").reset_index(drop=True)
+
+feature_cols = ["Close", "High", "Low", "Open", "Volume"]
+data = df[feature_cols].values
+
+train_size, test_size, val_size = 872, 363, 10
+
+train_data = data[:train_size]
+test_data  = data[train_size: train_size + test_size]
+val_data   = data[train_size + test_size - val_size:]
+
+scaler = StandardScaler()
+scaler.fit(train_data)
+train_scaled = scaler.transform(train_data)
+test_scaled  = scaler.transform(test_data)
+val_scaled   = scaler.transform(val_data)
+
+# ════════════════════════════════════════════════════
+# 2. 构造 LSTM 时序样本 [samples, timesteps, features]
+# ════════════════════════════════════════════════════
+WINDOW = 20
+
+def make_dataset(scaled_arr, window=WINDOW):
+    X, y = [], []
+    for i in range(window, len(scaled_arr)):
+        X.append(scaled_arr[i - window: i, :])   # (window, n_features)
+        y.append(scaled_arr[i, 0])                # 预测 Close
+    return np.array(X), np.array(y)
+
+X_train, y_train = make_dataset(train_scaled)
+X_test,  y_test  = make_dataset(test_scaled)
+X_val,   y_val   = make_dataset(val_scaled)
+
+print(f"X_train: {X_train.shape}  X_test: {X_test.shape}  X_val: {X_val.shape}")
+
+n_features = X_train.shape[2]
+
+# ════════════════════════════════════════════════════
+# 3. 模型构建函数
+# ════════════════════════════════════════════════════
+def build_lstm(units_1, units_2, dropout_rate, learning_rate):
+    tf.random.set_seed(42)
+    model = Sequential([
+        LSTM(int(units_1), return_sequences=True,
+             input_shape=(WINDOW, n_features)),
+        Dropout(dropout_rate),
+        LSTM(int(units_2), return_sequences=False),
+        Dropout(dropout_rate),
+        Dense(32, activation="relu"),
+        Dense(1),
+    ])
+    model.compile(
+        optimizer=tf.keras.optimizers.Adam(learning_rate=learning_rate),
+        loss="mse"
+    )
+    return model
+
+# ════════════════════════════════════════════════════
+# 4. 贝叶斯优化目标函数
+# ════════════════════════════════════════════════════
+def lstm_cv(units_1, units_2, dropout_rate, learning_rate, batch_size):
+    model = build_lstm(units_1, units_2, dropout_rate, learning_rate)
+    callbacks = [
+        EarlyStopping(patience=8, restore_best_weights=True, verbose=0),
+        ReduceLROnPlateau(patience=4, factor=0.5, verbose=0),
+    ]
+    model.fit(
+        X_train, y_train,
+        validation_data=(X_test, y_test),
+        epochs=80,
+        batch_size=int(batch_size),
+        callbacks=callbacks,
+        verbose=0,
+    )
+    preds = model.predict(X_test, verbose=0).flatten()
+    rmse  = np.sqrt(mean_squared_error(y_test, preds))
+    return -rmse   # 最大化负 RMSE
+
+pbounds = {
+    "units_1"      : (32, 256),
+    "units_2"      : (16, 128),
+    "dropout_rate" : (0.0, 0.5),
+    "learning_rate": (1e-4, 1e-2),
+    "batch_size"   : (16, 128),
+}
+
+print("\n── 贝叶斯优化超参搜索中 ──")
+optimizer = BayesianOptimization(
+    f=lstm_cv,
+    pbounds=pbounds,
+    random_state=42,
+    verbose=2,
+)
+optimizer.maximize(init_points=5, n_iter=20)   # 5随机 + 20贝叶斯迭代
+
+best = optimizer.max["params"]
+print("\n最优超参:", best)
+
+# ════════════════════════════════════════════════════
+# 5. 最优超参训练最终模型
+# ════════════════════════════════════════════════════
+final_model = build_lstm(
+    best["units_1"], best["units_2"],
+    best["dropout_rate"], best["learning_rate"]
+)
+
+callbacks_final = [
+    EarlyStopping(patience=15, restore_best_weights=True, verbose=1),
+    ReduceLROnPlateau(patience=6, factor=0.5, verbose=1),
+]
+
+history = final_model.fit(
+    X_train, y_train,
+    validation_data=(X_test, y_test),
+    epochs=200,
+    batch_size=int(best["batch_size"]),
+    callbacks=callbacks_final,
+    verbose=1,
+)
+
+# ════════════════════════════════════════════════════
+# 6. 预测 & 反标准化
+# ════════════════════════════════════════════════════
+def inverse_close(scaled_col0):
+    dummy = np.zeros((len(scaled_col0), len(feature_cols)))
+    dummy[:, 0] = scaled_col0
+    return scaler.inverse_transform(dummy)[:, 0]
+
+pred_test = final_model.predict(X_test, verbose=0).flatten()
+pred_val  = final_model.predict(X_val,  verbose=0).flatten()
+
+pred_test_real = inverse_close(pred_test)
+true_test_real = inverse_close(y_test)
+pred_val_real  = inverse_close(pred_val)
+true_val_real  = inverse_close(y_val)
+
+# ════════════════════════════════════════════════════
+# 7. 评估指标
+# ════════════════════════════════════════════════════
+def metrics(true, pred, label=""):
+    rmse = np.sqrt(mean_squared_error(true, pred))
+    r2   = r2_score(true, pred)
+    mae  = np.mean(np.abs(true - pred))
+    print(f"[{label}]  RMSE={rmse:.4f}   MAE={mae:.4f}   R²={r2:.4f}")
+    return rmse, r2, mae
+
+rmse_test, r2_test, mae_test = metrics(true_test_real, pred_test_real, "测试集")
+rmse_val,  r2_val,  mae_val  = metrics(true_val_real,  pred_val_real,  "验证集")
+
+# ════════════════════════════════════════════════════
+# 8. 可视化
+# ════════════════════════════════════════════════════
+plt.rcParams.update({
+    "font.family"       : "DejaVu Sans",
+    "axes.spines.top"   : False,
+    "axes.spines.right" : False,
+    "figure.facecolor"  : "#0d1117",
+    "axes.facecolor"    : "#161b22",
+    "axes.labelcolor"   : "#c9d1d9",
+    "xtick.color"       : "#8b949e",
+    "ytick.color"       : "#8b949e",
+    "text.color"        : "#c9d1d9",
+    "grid.color"        : "#21262d",
+    "grid.linestyle"    : "--",
+    "grid.linewidth"    : 0.6,
+    "axes.edgecolor"    : "#30363d",
+})
+
+C_TRUE  = "#58a6ff"
+C_PRED  = "#f0883e"
+C_VAL   = "#3fb950"
+C_ERR   = "#ff7b72"
+C_LOSS  = "#d2a8ff"
+
+fig = plt.figure(figsize=(18, 13))
+gs  = gridspec.GridSpec(3, 2, figure=fig,
+                         height_ratios=[2.2, 1.4, 1.4],
+                         hspace=0.48, wspace=0.30)
+
+# ── 子图1：测试集时序完整对比 ──
+ax1 = fig.add_subplot(gs[0, :])
+x_test = np.arange(len(true_test_real))
+ax1.plot(x_test, true_test_real, color=C_TRUE, lw=1.5,
+         label="真实值", alpha=0.95)
+ax1.plot(x_test, pred_test_real, color=C_PRED, lw=1.5,
+         label="LSTM 预测值", linestyle="--", alpha=0.9)
+ax1.fill_between(x_test, true_test_real, pred_test_real,
+                 alpha=0.10, color=C_ERR, label="误差区间")
+ax1.set_title("测试集：LSTM 预测 vs 真实收盘价",
+              fontsize=13, pad=10, color="#e6edf3", fontweight="bold")
+ax1.set_xlabel("时间步")
+ax1.set_ylabel("Close Price (USD)")
+ax1.legend(framealpha=0.25, facecolor="#0d1117", edgecolor="#30363d")
+ax1.grid(True)
+ax1.text(0.99, 0.06,
+         f"RMSE={rmse_test:.3f}   MAE={mae_test:.3f}   R²={r2_test:.4f}",
+         transform=ax1.transAxes, ha="right", fontsize=10, color=C_PRED,
+         bbox=dict(boxstyle="round,pad=0.35", facecolor="#0d1117", alpha=0.75))
+
+# ── 子图2：验证集对比 ──
+ax2 = fig.add_subplot(gs[1, 0])
+x_val = np.arange(len(true_val_real))
+ax2.plot(x_val, true_val_real, "o-", color=C_TRUE, lw=1.6,
+         markersize=6, label="真实值")
+ax2.plot(x_val, pred_val_real, "s--", color=C_VAL,  lw=1.6,
+         markersize=6, label="预测值")
+ax2.set_title("验证集（最后10条）", fontsize=12, pad=8, color="#e6edf3")
+ax2.set_xlabel("时间步"); ax2.set_ylabel("Close Price (USD)")
+ax2.legend(framealpha=0.25, facecolor="#0d1117", edgecolor="#30363d")
+ax2.grid(True)
+ax2.text(0.99, 0.06,
+         f"RMSE={rmse_val:.3f}   R²={r2_val:.4f}",
+         transform=ax2.transAxes, ha="right", fontsize=9, color=C_VAL,
+         bbox=dict(boxstyle="round,pad=0.3", facecolor="#0d1117", alpha=0.75))
+
+# ── 子图3：散点图（预测 vs 真实）──
+ax3 = fig.add_subplot(gs[1, 1])
+sc = ax3.scatter(true_test_real, pred_test_real,
+                 c=np.abs(pred_test_real - true_test_real),
+                 cmap="plasma", alpha=0.5, s=12)
+plt.colorbar(sc, ax=ax3, label="绝对误差", pad=0.02)
+lim = [min(true_test_real.min(), pred_test_real.min()) * 0.98,
+       max(true_test_real.max(), pred_test_real.max()) * 1.02]
+ax3.plot(lim, lim, color=C_TRUE, lw=1.2, linestyle="--", label="y = x")
+ax3.set_xlim(lim); ax3.set_ylim(lim)
+ax3.set_title("预测值 vs 真实值（散点）", fontsize=12, pad=8, color="#e6edf3")
+ax3.set_xlabel("真实值"); ax3.set_ylabel("预测值")
+ax3.legend(framealpha=0.25, facecolor="#0d1117", edgecolor="#30363d")
+ax3.grid(True)
+
+# ── 子图4：训练 Loss 曲线 ──
+ax4 = fig.add_subplot(gs[2, 0])
+epochs_ran = range(1, len(history.history["loss"]) + 1)
+ax4.plot(epochs_ran, history.history["loss"],
+         color=C_LOSS, lw=1.4, label="Train Loss")
+ax4.plot(epochs_ran, history.history["val_loss"],
+         color=C_PRED,  lw=1.4, label="Val Loss", linestyle="--")
+ax4.set_title("训练 / 验证 Loss 曲线", fontsize=12, pad=8, color="#e6edf3")
+ax4.set_xlabel("Epoch"); ax4.set_ylabel("MSE Loss")
+ax4.legend(framealpha=0.25, facecolor="#0d1117", edgecolor="#30363d")
+ax4.grid(True)
+
+# ── 子图5：残差分布直方图 ──
+ax5 = fig.add_subplot(gs[2, 1])
+residuals = pred_test_real - true_test_real
+ax5.hist(residuals, bins=35, color=C_PRED, alpha=0.75, edgecolor="#0d1117")
+ax5.axvline(0, color=C_TRUE, lw=1.5, linestyle="--", label="零误差线")
+ax5.axvline(residuals.mean(), color=C_VAL, lw=1.3,
+            linestyle=":", label=f"均值={residuals.mean():.2f}")
+ax5.set_title("预测残差分布", fontsize=12, pad=8, color="#e6edf3")
+ax5.set_xlabel("残差 (USD)"); ax5.set_ylabel("频数")
+ax5.legend(framealpha=0.25, facecolor="#0d1117", edgecolor="#30363d")
+ax5.grid(True)
+
+fig.suptitle("Apple Stock — LSTM + Bayesian Optimization",
+             fontsize=15, y=0.995, color="#e6edf3", fontweight="bold")
+
+plt.savefig(r"D:\Data\lstm_prediction_result.png",
+            dpi=150, bbox_inches="tight",
+            facecolor=fig.get_facecolor())
+plt.show()
+print("图表已保存至 D:\\Data\\lstm_prediction_result.png")
